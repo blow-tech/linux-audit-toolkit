@@ -6,7 +6,7 @@
 #           scheduled via cron/systemd timer for daily production audits.
 # Usage   : ./10_full_system_report.sh
 #           MAILTO=admin@example.com ./10_full_system_report.sh   (email on WARN/CRIT)
-# Exit    : 0 = clean, 1 = warnings found, 2 = critical findings found
+# Exit    : 0 = clean, 1 = warnings found, 2 = critical findings found, 3 = incomplete audit
 # Notes   : Read-only orchestration. Individual scripts are read-only too —
 #           safe to run in production at any time, no maintenance window.
 #===============================================================================
@@ -32,6 +32,7 @@ SCRIPTS=(
 
 TOTAL_WARN=0
 TOTAL_CRIT=0
+TOTAL_FAILED=0
 
 {
     echo "################################################################"
@@ -44,7 +45,8 @@ TOTAL_CRIT=0
 for s in "${SCRIPTS[@]}"; do
     TARGET="$SCRIPT_DIR/$s"
     if [ ! -x "$TARGET" ]; then
-        echo "[SKIP] $s not found or not executable at $TARGET" | tee -a "$REPORT_FILE"
+        TOTAL_FAILED=$((TOTAL_FAILED+1))
+        echo "[ERROR] $s not found or not executable at $TARGET" | tee -a "$REPORT_FILE"
         continue
     fi
     {
@@ -57,8 +59,12 @@ for s in "${SCRIPTS[@]}"; do
     "$TARGET" >> "$REPORT_FILE" 2>&1
     RC=$?
     # Exit codes from lib_common.sh summary_exit: 0 clean, 1 warn, 2 crit
-    [ "$RC" -eq 1 ] && TOTAL_WARN=$((TOTAL_WARN+1))
-    [ "$RC" -eq 2 ] && TOTAL_CRIT=$((TOTAL_CRIT+1))
+    case "$RC" in
+        0) ;;
+        1) TOTAL_WARN=$((TOTAL_WARN+1)) ;;
+        2) TOTAL_CRIT=$((TOTAL_CRIT+1)) ;;
+        *) TOTAL_FAILED=$((TOTAL_FAILED+1)) ;;
+    esac
 
     echo "# END: $s (exit code ${RC})" >> "$REPORT_FILE"
 done
@@ -69,24 +75,27 @@ done
     echo "# OVERALL SUMMARY"
     echo "# Scripts with warnings : ${TOTAL_WARN}"
     echo "# Scripts with critical : ${TOTAL_CRIT}"
+    echo "# Scripts failed/skipped : ${TOTAL_FAILED}"
     echo "# Full report saved to  : ${REPORT_FILE}"
     echo "################################################################"
 } | tee -a "$REPORT_FILE"
 
 # Optional: email report if MAILTO is set and mail command exists and anything is flagged
-if [ -n "${MAILTO:-}" ] && command -v mail >/dev/null 2>&1 && { [ "$TOTAL_WARN" -gt 0 ] || [ "$TOTAL_CRIT" -gt 0 ]; }; then
-    SUBJECT="[AUDIT] ${TOOLKIT_HOSTNAME} - ${TOTAL_CRIT} critical, ${TOTAL_WARN} warning script(s)"
+if [ -n "${MAILTO:-}" ] && command -v mail >/dev/null 2>&1 && { [ "$TOTAL_WARN" -gt 0 ] || [ "$TOTAL_CRIT" -gt 0 ] || [ "$TOTAL_FAILED" -gt 0 ]; }; then
+    SUBJECT="[AUDIT] ${TOOLKIT_HOSTNAME} - ${TOTAL_CRIT} critical, ${TOTAL_WARN} warning, ${TOTAL_FAILED} failed script(s)"
     mail -s "$SUBJECT" "$MAILTO" < "$REPORT_FILE"
 fi
 
 # Optional: post a short summary to a Slack/Teams webhook if AUDIT_WEBHOOK_URL is set
 if [ -n "${AUDIT_WEBHOOK_URL:-}" ] && command -v curl >/dev/null 2>&1; then
     curl -s -X POST -H 'Content-Type: application/json' \
-        -d "{\"text\":\"Audit on ${TOOLKIT_HOSTNAME}: ${TOTAL_CRIT} critical, ${TOTAL_WARN} warning script(s). Report: ${REPORT_FILE}\"}" \
+        -d "{\"text\":\"Audit on ${TOOLKIT_HOSTNAME}: ${TOTAL_CRIT} critical, ${TOTAL_WARN} warning, ${TOTAL_FAILED} failed script(s). Report: ${REPORT_FILE}\"}" \
         "$AUDIT_WEBHOOK_URL" >/dev/null 2>&1
 fi
 
-if [ "$TOTAL_CRIT" -gt 0 ]; then
+if [ "$TOTAL_FAILED" -gt 0 ]; then
+    exit 3
+elif [ "$TOTAL_CRIT" -gt 0 ]; then
     exit 2
 elif [ "$TOTAL_WARN" -gt 0 ]; then
     exit 1
