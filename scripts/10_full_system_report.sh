@@ -6,7 +6,7 @@ SCRIPTS=(01_disk_space_audit.sh 02_login_logout_audit.sh 03_file_permission_audi
 completed=0
 for s in "${SCRIPTS[@]}"; do
     hdr "$s"
-    if [[ ! -f $SCRIPT_DIR/$s || -L $SCRIPT_DIR/$s ]]; then unknown "Missing or linked child: $s"; continue; fi
+    if [[ ! -f $SCRIPT_DIR/$s || ! -x $SCRIPT_DIR/$s || -L $SCRIPT_DIR/$s ]]; then unknown "Missing, non-executable or linked child: $s"; continue; fi
     rc=0
     child_args=()
     if [[ $s == 04_* ]]; then read -r -a child_args <<< "${AUDIT_SERVICE_UNITS:-}"; fi

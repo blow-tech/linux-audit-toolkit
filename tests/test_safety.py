@@ -27,11 +27,41 @@ class Safety(unittest.TestCase):
  def staged(self,rc=None):
   p=self.d/('scripts'+str(rc));p.mkdir();shutil.copy(ROOT/'scripts/lib_common.sh',p);shutil.copy(ROOT/'scripts/10_full_system_report.sh',p)
   if rc is not None:
-   for child in (ROOT/'scripts').glob('0[1-9]_*.sh'): (p/child.name).write_text('#!/bin/bash\nexit '+str(rc)+'\n')
+   for child in (ROOT/'scripts').glob('0[1-9]_*.sh'):
+    script=p/child.name
+    script.write_text('#!/bin/bash\nexit '+str(rc)+'\n')
+    script.chmod(0o700)
   return p
  def test_missing_and_bad_children_fail_closed(self):
   for rc in [None,127,124,3]:
    r=self.run_script('10_full_system_report.sh',source=self.staged(rc));self.assertEqual(r.returncode,3,r.stdout+r.stderr)
+ def test_nonexecutable_child_is_incomplete(self):
+  scripts = self.staged(0)
+  (scripts/'01_disk_space_audit.sh').chmod(0o600)
+  result = self.run_script('10_full_system_report.sh', source=scripts)
+  self.assertEqual(result.returncode, 3)
+  self.assertIn('non-executable', result.stdout)
+
+ def test_debian_and_rhel_crontabs(self):
+  scripts = self.d/'cron-scripts'
+  scripts.mkdir()
+  shutil.copy(ROOT/'scripts/lib_common.sh', scripts)
+  spool = self.d/'spool'
+  (spool/'crontabs').mkdir(parents=True)
+  job = self.d/'task.sh'
+  job.touch()
+  job.chmod(0o702)
+  for user in [spool/'rhel-user', spool/'crontabs/debian-user']:
+   user.write_text('* * * * * ' + str(job) + '\n')
+  original = (ROOT/'scripts/08_cron_audit.sh').read_text()
+  isolated = original.replace('/var/spool/cron', str(spool)).replace('/etc/', str(self.d/'etc')+'/')
+  (scripts/'08_cron_audit.sh').write_text(isolated)
+  self.mock('systemctl', 'exit 0')
+  result = self.run_script('08_cron_audit.sh', source=scripts)
+  self.assertIn('user: rhel-user', result.stdout)
+  self.assertIn('user: debian-user', result.stdout)
+  self.assertEqual(result.stdout.count('[CRIT] Cron job script'), 2)
+  self.assertNotIn('No world-writable scripts detected', result.stdout)
  def test_child_statuses_and_no_notifications(self):
   for rc in [0,1,2]:
    r=self.run_script('10_full_system_report.sh',source=self.staged(rc));self.assertEqual(r.returncode,rc,r.stdout+r.stderr);self.assertNotIn('forbidden',r.stderr)
