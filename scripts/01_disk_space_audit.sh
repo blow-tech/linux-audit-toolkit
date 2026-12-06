@@ -15,22 +15,28 @@ hdr "Filesystem usage (df -hT)"
 df -hT -x tmpfs -x devtmpfs -x overlay 2>/dev/null | tee -a "$OUTFILE"
 
 hdr "Filesystems over ${THRESHOLD}% used"
-df -hP -x tmpfs -x devtmpfs 2>/dev/null | awk -v t="$THRESHOLD" 'NR>1 {
-    gsub("%","",$5);
-    if ($5+0 >= t) print
-}' | while read -r line; do
-    crit "High disk usage: $line"
-done
-[ "$CRIT_COUNT" -eq 0 ] && log "No filesystem above ${THRESHOLD}%."
+if ! [[ "$THRESHOLD" =~ ^(0|[1-9][0-9]?|100)$ ]]; then
+    crit "Invalid threshold: expected integer 0-100"
+    exit 3
+fi
+if ! usage=$(df -hP -x tmpfs -x devtmpfs 2>/dev/null); then
+    crit "Unable to collect filesystem usage"
+else
+    while IFS= read -r line; do
+        [ -n "$line" ] && crit "High disk usage: $line"
+    done < <(printf '%s\n' "$usage" | awk -v t="$THRESHOLD" 'NR>1 {gsub("%","",$5); if ($5 ~ /^[0-9]+$/ && $5+0 >= t) print}')
+    [ "$CRIT_COUNT" -eq 0 ] && log "No filesystem at or above ${THRESHOLD}%."
+fi
 
 hdr "Inode usage (df -i)"
-df -iP -x tmpfs -x devtmpfs 2>/dev/null | tee -a "$OUTFILE"
-df -iP -x tmpfs -x devtmpfs 2>/dev/null | awk -v t="$THRESHOLD" 'NR>1 {
-    gsub("%","",$5);
-    if ($5+0 >= t) print
-}' | while read -r line; do
-    warn "High inode usage: $line"
-done
+if ! inodes=$(df -iP -x tmpfs -x devtmpfs 2>/dev/null); then
+    crit "Unable to collect inode usage"
+else
+    printf '%s\n' "$inodes" | tee -a "$OUTFILE"
+    while IFS= read -r line; do
+        [ -n "$line" ] && warn "High inode usage: $line"
+    done < <(printf '%s\n' "$inodes" | awk -v t="$THRESHOLD" 'NR>1 {gsub("%","",$5); if ($5 ~ /^[0-9]+$/ && $5+0 >= t) print}')
+fi
 
 hdr "Top 15 largest directories under ${SCAN_PATH} (1 level deep, may take a moment)"
 du -x -h --max-depth=1 "$SCAN_PATH" 2>/dev/null | sort -rh | head -15 | tee -a "$OUTFILE"
